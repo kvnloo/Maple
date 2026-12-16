@@ -118,8 +118,11 @@ fn extract_api_key(headers: &HeaderMap, default_key: Option<&str>) -> Result<Str
             OpenAIError::authentication_error("Invalid Authorization header format")
         })?;
 
-        if let Some(key) = auth_str.strip_prefix("Bearer ") {
-            return Ok(key.to_string());
+        // RFC 9110 section 11.1: authentication schemes are case-insensitive.
+        if let Some((scheme, key)) = auth_str.split_at_checked(7) {
+            if scheme.as_bytes()[..6].eq_ignore_ascii_case(b"bearer") && scheme.ends_with(' ') {
+                return Ok(key.to_string());
+            }
         }
     }
 
@@ -1219,6 +1222,36 @@ mod tests {
             "default-key"
         );
         assert!(extract_api_key(&HeaderMap::new(), None).is_err());
+    }
+
+    #[test]
+    fn bearer_scheme_is_case_insensitive() {
+        for scheme in ["bearer", "BEARER", "BeArEr"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("{scheme} request-key").parse().unwrap(),
+            );
+            assert_eq!(
+                extract_api_key(&headers, Some("default-key")).unwrap(),
+                "request-key",
+                "scheme {scheme}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_bearer_authorization_falls_back_to_default() {
+        for value in ["Basic Zm9vOmJhcg==", "Bearer", "Bearerx key", "Bearer\tkey"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::AUTHORIZATION, value.parse().unwrap());
+            assert_eq!(
+                extract_api_key(&headers, Some("default-key")).unwrap(),
+                "default-key",
+                "value {value:?}"
+            );
+            assert!(extract_api_key(&headers, None).is_err());
+        }
     }
 
     #[tokio::test]
